@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from textual.widgets import DataTable, Input, Static
+from textual.widgets import Button, DataTable, Input, Static
 
 from github_admin.api import Traffic
 from github_admin.app import DeleteFinalConfirm, DeleteNameConfirm, GitHubAdminApp
@@ -171,6 +171,7 @@ async def test_delete_requires_two_confirmations() -> None:
         await pilot.press("d")
         await pilot.pause()
         assert isinstance(app.screen, DeleteNameConfirm)
+        assert app.screen.query_one("#continue", Button).disabled is True
 
         # wrong name keeps the dialog open
         app.screen.query_one("#word", Input).value = "nope"
@@ -183,6 +184,7 @@ async def test_delete_requires_two_confirmations() -> None:
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, DeleteFinalConfirm)
+        assert app.screen.query_one("#delete", Button).disabled is True
 
         # first confirmation alone must not delete anything
         assert client.deleted == []

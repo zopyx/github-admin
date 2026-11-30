@@ -87,6 +87,8 @@ result set is kept.
 
 Deleting a repository is irreversible on GitHub, so the tool makes it hard:
 
+![second delete confirmation](docs/delete-confirm.png)
+
 1. Deletion is **locked** unless the app was started with `--allow-delete`.
    Pressing `d` in a locked app only shows a warning.
 2. First dialog: shows the repo's stats and requires typing the **exact repo name**.

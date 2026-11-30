@@ -285,6 +285,7 @@ class GitHubAdminApp(App):
     #dialog Input { margin: 1 0; }
     .buttons { height: auto; align-horizontal: right; }
     .buttons Button { margin-left: 2; }
+    #dialog Button:disabled { opacity: 40%; }
     """
 
     BINDINGS = [
