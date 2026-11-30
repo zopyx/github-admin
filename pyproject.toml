@@ -1,0 +1,51 @@
+[project]
+name = "github-admin"
+version = "0.1.0"
+description = "Terminal UI to browse, filter, sort and (guarded) delete GitHub repositories"
+readme = "README.md"
+authors = [
+    { name = "Andreas Jung", email = "info@zopyx.com" }
+]
+requires-python = ">=3.15"
+license = "MIT"
+keywords = ["github", "tui", "textual", "repositories", "admin"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = [
+    "httpx>=0.29.0",
+    "rich>=15.0.0",
+    "textual>=8.2.8",
+]
+
+[project.scripts]
+github-admin = "github_admin.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/zopyx/github-admin"
+Issues = "https://github.com/zopyx/github-admin/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
