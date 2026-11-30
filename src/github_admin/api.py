@@ -215,8 +215,12 @@ class GitHubClient:
             raise
 
     # ------------------------------------------------------------------ writes
+    def set_archived(self, full_name: str, archived: bool) -> None:
+        """Archive or unarchive one repository (PATCH /repos/{full_name})."""
+        self._request("PATCH", f"/repos/{full_name}", json={"archived": archived})
+
     def delete_repo(self, full_name: str) -> None:
-        """DELETE /repos/{full_name} — irreversible. Caller must double-confirm."""
+        """DELETE /repos/{full_name} — irreversible. Caller must confirm first."""
         self._request("DELETE", f"/repos/{full_name}")
 
     # ------------------------------------------------------------------- cache

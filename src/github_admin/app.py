@@ -5,6 +5,7 @@ from __future__ import annotations
 import shlex
 import subprocess
 import webbrowser
+from dataclasses import replace
 from typing import Any
 
 from rich.markup import escape
@@ -30,7 +31,8 @@ from .model import (
 )
 
 COLUMNS: tuple[tuple[str, str, int], ...] = (
-    ("Repository", "name", 32),
+    ("", "mark", 3),
+    ("Repository", "name", 31),
     ("Vis", "vis", 4),
     ("Lang", "lang", 11),
     ("★", "stars", 5),
@@ -60,8 +62,9 @@ def flags(repo: Repo) -> str:
     return "+".join(parts) or "—"
 
 
-def cells(repo: Repo) -> list[str | Text]:
+def cells(repo: Repo, marked: bool = False) -> list[str | Text]:
     return [
+        Text("●" if marked else "", style="bold"),
         Text(repo.name, style="bold"),
         Text(
             "priv" if repo.private else "pub",
@@ -92,11 +95,16 @@ class HelpScreen(ModalScreen[None]):
 [bold]/[/bold]          filter bar         [bold]r[/bold]     refresh from GitHub
 [bold]enter[/bold]      back to list       [bold]i[/bold]     load 14-day traffic for repo
 [bold]esc[/bold]        clear filter       [bold]o[/bold]     open repo in browser
-[bold]s[/bold] / [bold]S[/bold]    cycle sort / reverse   [bold]y[/bold]     copy clone URL
-[bold]a[/bold]          archived any→yes→no              [bold]d[/bold]     delete (double confirm)
-[bold]f[/bold]          forks any→yes→no                 [bold]q[/bold]     quit
+[bold]space[/bold]      mark / unmark      [bold]y[/bold]     copy clone URL
+[bold]*[/bold]          mark all visible   [bold]c[/bold]     clear marks
+[bold]s[/bold] / [bold]S[/bold]    sort / reverse     [bold]d[/bold]     delete marked (or cursor)
+[bold]a[/bold]          archived any→yes→no  [bold]A[/bold]     archive / unarchive marked
+[bold]f[/bold]          forks any→yes→no     [bold]q[/bold]     quit
 [bold]v[/bold]          visibility all→public→private
 [bold]l[/bold]          next language      click a column header to sort
+
+[dim]Marks survive filtering and sorting; d and A act on marked rows, or on the
+cursor row when nothing is marked.[/dim]
 
 [bold]Filter language[/bold]  (space separated, quotes allowed)
 
@@ -126,107 +134,63 @@ class HelpScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
-class DeleteNameConfirm(ModalScreen[bool]):
-    """First confirmation: type the repository name."""
+class DeleteConfirm(ModalScreen[bool]):
+    """Single confirmation for deleting one or more repositories."""
 
     BINDINGS = [("escape", "cancel", "Cancel")]
+    MAX_ROWS = 12
 
-    def __init__(self, repo: Repo) -> None:
+    def __init__(self, repos: list[Repo]) -> None:
         super().__init__()
-        self.repo = repo
+        self.repos = repos
 
     def compose(self) -> ComposeResult:
-        repo = self.repo
-        body = (
-            f"[bold red]Permanently delete {escape(repo.full_name)}?[/bold red]\n\n"
-            f"{escape(repo.description or 'no description')}\n\n"
-            f"{'private' if repo.private else 'public'} · "
-            f"★ {repo.stars} · forks {repo.forks} · issues {repo.issues} · "
-            f"{human_size(repo.size_kb)} · last commit {short_date(repo.activity)}\n\n"
-            "[dim]This cannot be undone. Forks that other people made stay alive.[/dim]\n"
-            "[dim]Step 1 of 2 — type the repository name to continue:[/dim]"
-        )
-        with Vertical(id="dialog"):
-            yield Static(body)
-            yield Input(placeholder=repo.name, id="word")
-            with Horizontal(classes="buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Continue", id="continue", variant="error", disabled=True)
-
-    def on_mount(self) -> None:
-        self.query_one("#word", Input).focus()
-
-    def _valid(self) -> bool:
-        return self.query_one("#word", Input).value.strip() == self.repo.name
-
-    @on(Input.Changed, "#word")
-    def _changed(self) -> None:
-        self.query_one("#continue", Button).disabled = not self._valid()
-
-    @on(Input.Submitted, "#word")
-    def _submitted(self) -> None:
-        if self._valid():
-            self.dismiss(True)
-
-    @on(Button.Pressed, "#continue")
-    def _continue(self) -> None:
-        if self._valid():
-            self.dismiss(True)
-
-    @on(Button.Pressed, "#cancel")
-    def _cancel(self) -> None:
-        self.dismiss(False)
-
-    def action_cancel(self) -> None:
-        self.dismiss(False)
-
-
-class DeleteFinalConfirm(ModalScreen[bool]):
-    """Second confirmation: type 'DELETE owner/name'."""
-
-    BINDINGS = [("escape", "cancel", "Cancel")]
-
-    def __init__(self, repo: Repo) -> None:
-        super().__init__()
-        self.repo = repo
-
-    @property
-    def phrase(self) -> str:
-        return f"DELETE {self.repo.full_name}"
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
-            yield Static(
-                f"[bold red]Last chance.[/bold red]\n\n"
-                f"The GitHub API call will be\n"
-                f"[bold]DELETE /repos/{escape(self.repo.full_name)}[/bold]\n\n"
-                f"[dim]Step 2 of 2 — type exactly:[/dim]\n"
-                f"[bold]{escape(self.phrase)}[/bold]"
+        repos = self.repos
+        count = len(repos)
+        if count == 1:
+            repo = repos[0]
+            title = f"Permanently delete {escape(repo.full_name)}?"
+            summary = (
+                f"{'private' if repo.private else 'public'} · ★ {repo.stars} · "
+                f"forks {repo.forks} · issues {repo.issues} · {human_size(repo.size_kb)} · "
+                f"last commit {short_date(repo.activity)}"
             )
-            yield Input(placeholder=self.phrase, id="word")
+        else:
+            title = f"Permanently delete {count} repositories?"
+            private = sum(1 for r in repos if r.private)
+            archived = sum(1 for r in repos if r.archived)
+            summary = f"{count} repos · {private} private · {archived} archived"
+        shown = repos[: self.MAX_ROWS]
+        listing = "\n".join(
+            f"  [bold]{escape(r.full_name)}[/bold] [dim]{'priv' if r.private else 'pub'}"
+            f" · {escape(r.language or '—')} · {human_size(r.size_kb)}"
+            f" · {short_date(r.activity)}[/dim]"
+            for r in shown
+        )
+        if count > len(shown):
+            listing += f"\n  [dim]… and {count - len(shown)} more[/dim]"
+        with Vertical(id="dialog"):
+            yield Static(f"[bold red]{title}[/bold red]\n\n{summary}\n\n{listing}")
+            yield Static(
+                "[yellow]This cannot be undone.[/yellow] "
+                "[dim]Forks made by other people stay alive.[/dim]",
+                classes="hint",
+            )
             with Horizontal(classes="buttons"):
                 yield Button("Cancel", id="cancel")
-                yield Button("Delete permanently", id="delete", variant="error", disabled=True)
+                yield Button(
+                    "Delete" if count == 1 else f"Delete {count} repositories",
+                    id="confirm",
+                    variant="error",
+                )
 
     def on_mount(self) -> None:
-        self.query_one("#word", Input).focus()
+        # Enter is safe by default: Cancel has the focus.
+        self.query_one("#cancel", Button).focus()
 
-    def _valid(self) -> bool:
-        return self.query_one("#word", Input).value.strip() == self.phrase
-
-    @on(Input.Changed, "#word")
-    def _changed(self) -> None:
-        self.query_one("#delete", Button).disabled = not self._valid()
-
-    @on(Input.Submitted, "#word")
-    def _submitted(self) -> None:
-        if self._valid():
-            self.dismiss(True)
-
-    @on(Button.Pressed, "#delete")
-    def _delete(self) -> None:
-        if self._valid():
-            self.dismiss(True)
+    @on(Button.Pressed, "#confirm")
+    def _confirm(self) -> None:
+        self.dismiss(True)
 
     @on(Button.Pressed, "#cancel")
     def _cancel(self) -> None:
@@ -283,6 +247,7 @@ class GitHubAdminApp(App):
     }
     #dialog.help { border: thick $accent; }
     #dialog Input { margin: 1 0; }
+    .hint { height: auto; margin-top: 1; }
     .buttons { height: auto; align-horizontal: right; }
     .buttons Button { margin-left: 2; }
     #dialog Button:disabled { opacity: 40%; }
@@ -295,6 +260,10 @@ class GitHubAdminApp(App):
         Binding("o", "open_browser", "Open"),
         Binding("y", "copy_clone", "Copy URL"),
         Binding("d", "delete", "Delete"),
+        Binding("A", "archive", "Archive"),
+        Binding("space", "toggle_mark", "", show=False),
+        Binding("asterisk", "mark_all", "", show=False),
+        Binding("c", "clear_marks", "", show=False),
         Binding("s", "cycle_sort", "Sort"),
         Binding("S", "reverse_sort", "", show=False),
         Binding("a", "toggle_archived", "", show=False),
@@ -327,6 +296,7 @@ class GitHubAdminApp(App):
         self.sort_key = "committed"
         self.sort_reverse = True
         self.traffic: dict[str, Traffic | str] = {}
+        self.marked: set[str] = set()
         self.filter_error = ""
         self.now = utcnow()
         self.title = f"github-admin · {owner}"
@@ -440,7 +410,7 @@ class GitHubAdminApp(App):
         )
         table.clear(columns=False)
         for repo in self.visible_repos:
-            table.add_row(*cells(repo), key=repo.full_name)
+            table.add_row(*cells(repo, repo.full_name in self.marked), key=repo.full_name)
         if self.visible_repos:
             index = 0
             if keep:
@@ -461,6 +431,12 @@ class GitHubAdminApp(App):
         arrow = "↓" if self.sort_reverse else "↑"
         label = dict((key, label) for label, key, _ in COLUMNS).get(self.sort_key, self.sort_key)
         base = f"{shown} / {total} repos · sort {label.lower()} {arrow}"
+        if self.marked:
+            marked_visible = sum(1 for r in self.visible_repos if r.full_name in self.marked)
+            base += f" · {len(self.marked)} marked"
+            hidden = len(self.marked) - marked_visible
+            if hidden:
+                base += f" ({hidden} hidden by filter)"
         if not self.allow_delete:
             base += " · delete locked"
         return base
@@ -485,7 +461,7 @@ class GitHubAdminApp(App):
     @on(DataTable.HeaderSelected)
     def _header_selected(self, event: DataTable.HeaderSelected) -> None:
         key = str(event.column_key.value)
-        if key == "flags" or key not in {k for _, k, _ in COLUMNS}:
+        if key in {"mark", "flags"} or key not in {k for _, k, _ in COLUMNS}:
             return
         if key == self.sort_key:
             self.sort_reverse = not self.sort_reverse
@@ -607,7 +583,7 @@ class GitHubAdminApp(App):
             self.notify(repo.clone_url, title="clone URL", timeout=6)
 
     def action_cycle_sort(self) -> None:
-        keys = [k for _, k, _ in COLUMNS if k != "flags"]
+        keys = [k for _, k, _ in COLUMNS if k not in {"mark", "flags"}]
         try:
             index = keys.index(self.sort_key)
         except ValueError:
@@ -662,10 +638,50 @@ class GitHubAdminApp(App):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    # --------------------------------------------------------------- selection
+    def _targets(self) -> list[Repo]:
+        """Marked rows that are currently visible, else the cursor row."""
+        marked = [r for r in self.visible_repos if r.full_name in self.marked]
+        if marked:
+            return marked
+        if self.marked:
+            return []  # everything marked is hidden by the current filter
+        current = self._current
+        return [current] if current else []
+
+    def _refresh_marks(self) -> None:
+        current = self._current
+        self._refresh_table(current.full_name if current else None)
+
+    def action_toggle_mark(self) -> None:
+        repo = self._current
+        if repo is None or not self.visible_repos:
+            return
+        if repo.full_name in self.marked:
+            self.marked.discard(repo.full_name)
+        else:
+            self.marked.add(repo.full_name)
+        self._refresh_marks()
+
+    def action_mark_all(self) -> None:
+        self.marked.update(r.full_name for r in self.visible_repos)
+        self._refresh_marks()
+
+    def action_clear_marks(self) -> None:
+        self.marked.clear()
+        self._refresh_marks()
+
     # ------------------------------------------------------------------ delete
     def action_delete(self) -> None:
-        repo = self._current
-        if repo is None:
+        targets = self._targets()
+        if not targets:
+            if self.marked:
+                self.notify(
+                    "All marked repos are hidden by the filter",
+                    title="delete",
+                    severity="warning",
+                    timeout=5,
+                )
             return
         if not self.allow_delete:
             self.notify(
@@ -676,45 +692,92 @@ class GitHubAdminApp(App):
             )
             return
 
-        def after_name(ok: bool | None) -> None:
-            if not ok:
-                return
+        def after_confirm(ok: bool | None) -> None:
+            if ok:
+                self.delete_repos(targets)
 
-            def after_final(final: bool | None) -> None:
-                if final:
-                    self.delete_repo(repo)
-
-            self.push_screen(DeleteFinalConfirm(repo), after_final)
-
-        self.push_screen(DeleteNameConfirm(repo), after_name)
+        self.push_screen(DeleteConfirm(targets), after_confirm)
 
     @work(thread=True, group="delete")
-    def delete_repo(self, repo: Repo) -> None:
+    def delete_repos(self, repos: list[Repo]) -> None:
         if not self.allow_delete:
             return
-        try:
-            self.client.delete_repo(repo.full_name)
-            gone = self.client.get_repo(repo.full_name) is None
-        except GitHubError as exc:
-            self.call_from_thread(
-                self.notify, str(exc), title="delete failed", severity="error", timeout=10
-            )
-            return
-        if not gone:
-            self.call_from_thread(
-                self.notify,
-                f"{repo.full_name} still exists — not removed",
-                title="delete failed",
+        deleted: list[str] = []
+        failed: list[str] = []
+        for repo in repos:
+            try:
+                self.client.delete_repo(repo.full_name)
+                if self.client.get_repo(repo.full_name) is None:
+                    deleted.append(repo.full_name)
+                else:
+                    failed.append(f"{repo.full_name}: still exists after DELETE")
+            except Exception as exc:  # noqa: BLE001 - report, never crash the worker
+                failed.append(f"{repo.full_name}: {exc}")
+        self.call_from_thread(self._deleted, deleted, failed)
+
+    def _deleted(self, deleted: list[str], failed: list[str]) -> None:
+        if deleted:
+            gone = set(deleted)
+            self.repos = [r for r in self.repos if r.full_name not in gone]
+            for name in gone:
+                self.traffic.pop(name, None)
+                self.marked.discard(name)
+            if self.use_cache:
+                self.client.save_cache(self.owner, self.repos)
+            self._apply()
+            self.notify(f"{len(deleted)} deleted and verified (404)", title="deleted", timeout=5)
+        if failed:
+            self.notify(
+                "\n".join(failed),
+                title=f"{len(failed)} not deleted",
                 severity="error",
                 timeout=10,
             )
-            return
-        self.call_from_thread(self._deleted, repo)
 
-    def _deleted(self, repo: Repo) -> None:
-        self.repos = [r for r in self.repos if r.full_name != repo.full_name]
-        self.traffic.pop(repo.full_name, None)
-        if self.use_cache:
-            self.client.save_cache(self.owner, self.repos)
-        self._apply()
-        self.notify(f"{repo.full_name} deleted (verified 404)", timeout=5)
+    # ----------------------------------------------------------------- archive
+    def action_archive(self) -> None:
+        targets = self._targets()
+        if not targets:
+            if self.marked:
+                self.notify(
+                    "All marked repos are hidden by the filter",
+                    title="archive",
+                    severity="warning",
+                    timeout=5,
+                )
+            return
+        # Archive everything unless every target is already archived.
+        archived = not all(repo.archived for repo in targets)
+        self.set_archived(targets, archived)
+
+    @work(thread=True, group="archive")
+    def set_archived(self, repos: list[Repo], archived: bool) -> None:
+        done: list[str] = []
+        failed: list[str] = []
+        for repo in repos:
+            try:
+                self.client.set_archived(repo.full_name, archived)
+                done.append(repo.full_name)
+            except Exception as exc:  # noqa: BLE001 - report, never crash the worker
+                failed.append(f"{repo.full_name}: {exc}")
+        self.call_from_thread(self._archived, done, archived, failed)
+
+    def _archived(self, names: list[str], archived: bool, failed: list[str]) -> None:
+        if names:
+            changed = set(names)
+            self.repos = [
+                replace(repo, archived=archived) if repo.full_name in changed else repo
+                for repo in self.repos
+            ]
+            if self.use_cache:
+                self.client.save_cache(self.owner, self.repos)
+            self._apply()
+            verb = "archived" if archived else "unarchived"
+            self.notify(f"{len(names)} repo(s) {verb}", title=verb, timeout=4)
+        if failed:
+            self.notify(
+                "\n".join(failed),
+                title=f"{len(failed)} not {'archived' if archived else 'unarchived'}",
+                severity="error",
+                timeout=10,
+            )

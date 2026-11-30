@@ -143,6 +143,22 @@ def test_delete_then_get_returns_none() -> None:
     assert client.get_repo("zopyx/surveyjs-datavalidation") is None
 
 
+def test_set_archived_patches_repo() -> None:
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"login": "zopyx"})
+        if request.url.path == "/users/zopyx":
+            return httpx.Response(200, json={"type": "User"})
+        seen.append((request.method, json.loads(request.content or b"{}")))
+        return httpx.Response(200, json={**API_REPO, "archived": True})
+
+    client = make_client(handler)
+    client.set_archived("zopyx/surveyjs-datavalidation", True)
+    assert seen == [("PATCH", {"archived": True})]
+
+
 def test_error_messages() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
